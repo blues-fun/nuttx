@@ -34,6 +34,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -49,6 +50,12 @@
 #include <nuttx/signal.h>
 #include <sys/param.h>
 #include <sys/time.h>
+
+#ifndef M_PI_F
+#  define M_PI_F ((float)M_PI)
+#endif
+
+#define AUDIO_FAKE_SIN_DATA_FREQ 1000
 
 /****************************************************************************
  * Private Types
@@ -70,6 +77,8 @@ struct audio_fake_s
   char          mqname[32];     /* Our message queue name */
   struct file   mq;             /* Message queue for receiving messages */
   struct file   file;           /* Audio file for playback or capture */
+  void          *sindata;       /* Sine data buffer for capture */
+  uint32_t      sinsize;        /* Sine data size */
   const audio_fake_params_t *dev_params;
 };
 
@@ -256,6 +265,130 @@ static uint8_t AUDIO_SUBFMT_CONVERT(uint8_t format)
 }
 
 /****************************************************************************
+ * Name: audio_fake_sin_data_init
+ *
+ * Description: Initialize a buffer for sine wave data for capture.
+ *
+ ****************************************************************************/
+
+static int audio_fake_sin_data_init(FAR struct audio_lowerhalf_s *dev)
+{
+  FAR struct audio_fake_s *priv = (FAR struct audio_fake_s *)dev;
+  FAR void *data;
+  uint32_t nsamples;
+  uint32_t i;
+  uint8_t format;
+
+  nsamples = (priv->sample_rate * priv->channels *
+              priv->dev_params->period_time) / 1000;
+  format = AUDIO_SUBFMT_CONVERT(priv->format);
+  if (format == AUDIO_SUBFMT_PCM_S8)
+    {
+      priv->sinsize = nsamples * sizeof(int8_t);
+      data = kmm_zalloc(priv->sinsize);
+      if (data == NULL)
+        {
+          auderr("ERROR: Failed to allocate memory for sine data\n");
+          return -ENOMEM;
+        }
+
+      for (i = 0; i < nsamples; i++)
+        {
+          float t = (float)i / priv->sample_rate;
+          float sample = sinf(2 * M_PI_F * AUDIO_FAKE_SIN_DATA_FREQ * t);
+          ((FAR int8_t *)data)[i] = (int8_t)(sample * INT8_MAX);
+        }
+
+      priv->sindata = data;
+    }
+  else if (format == AUDIO_SUBFMT_PCM_S16_LE)
+    {
+      priv->sinsize = nsamples * sizeof(int16_t);
+      data = kmm_zalloc(priv->sinsize);
+      if (data == NULL)
+        {
+          auderr("ERROR: Failed to allocate memory for sine data\n");
+          return -ENOMEM;
+        }
+
+      for (i = 0; i < nsamples; i++)
+        {
+          float t = (float)i / priv->sample_rate;
+          float sample = sinf(2 * M_PI_F * AUDIO_FAKE_SIN_DATA_FREQ * t);
+          ((FAR int16_t *)data)[i] = (int16_t)(sample * INT16_MAX);
+        }
+
+      priv->sindata = data;
+    }
+  else if (format == AUDIO_SUBFMT_PCM_S32_LE)
+    {
+      priv->sinsize = nsamples * sizeof(int32_t);
+      data = kmm_zalloc(priv->sinsize);
+      if (data == NULL)
+        {
+          auderr("ERROR: Failed to allocate memory for sine data\n");
+          return -ENOMEM;
+        }
+
+      for (i = 0; i < nsamples; i++)
+        {
+          float t = (float)i / priv->sample_rate;
+          float sample = sinf(2 * M_PI_F * AUDIO_FAKE_SIN_DATA_FREQ * t);
+          ((FAR int32_t *)data)[i] = (int32_t)(sample * (double)INT32_MAX);
+        }
+
+      priv->sindata = data;
+    }
+  else
+    {
+      auderr("ERROR: sin_data unsupported format %d\n", format);
+      return -EINVAL;
+    }
+
+  return OK;
+}
+
+/****************************************************************************
+ * Name: audio_fake_sin_data_deinit
+ *
+ * Description: Deinitialize the sine wave data.
+ *
+ ****************************************************************************/
+
+static void audio_fake_sin_data_deinit(FAR struct audio_lowerhalf_s *dev)
+{
+  FAR struct audio_fake_s *priv = (FAR struct audio_fake_s *)dev;
+
+  if (priv->sindata != NULL)
+    {
+      kmm_free(priv->sindata);
+      priv->sindata = NULL;
+    }
+}
+
+/****************************************************************************
+ * Name: audio_fake_sin_data_read
+ *
+ * Description: Read capture data from the initialized sine data.
+ *
+ ****************************************************************************/
+
+static int audio_fake_sin_data_read(FAR struct audio_lowerhalf_s *dev,
+                                    FAR struct ap_buffer_s *apb)
+{
+  FAR struct audio_fake_s *priv = (FAR struct audio_fake_s *)dev;
+
+  DEBUGASSERT(apb->nmaxbytes == priv->sinsize);
+
+  memcpy(apb->samp, priv->sindata, priv->sinsize);
+  apb->nbytes  = priv->sinsize;
+  apb->curbyte = 0;
+  apb->flags   = 0;
+
+  return OK;
+}
+
+/****************************************************************************
  * Name: audio_fake_file_init
  *
  * Description: Initialize the audio file for playback or capture virtual
@@ -399,7 +532,15 @@ static int audio_fake_process_buffer(FAR struct audio_lowerhalf_s *dev,
     }
   else
     {
-      ret = audio_fake_file_read(dev, apb);
+      if (priv->sindata != NULL)
+        {
+          ret = audio_fake_sin_data_read(dev, apb);
+        }
+      else
+        {
+          ret = audio_fake_file_read(dev, apb);
+        }
+
       if (ret < 0)
         {
           auderr("Error read data , ret %d\n", ret);
@@ -772,6 +913,7 @@ static void *audio_fake_workerthread(pthread_addr_t pvarg)
   priv->mqname[0] = '\0';
   priv->terminate = false;
 
+  audio_fake_sin_data_deinit(&priv->dev);
   audio_fake_file_deinit(&priv->dev);
 
 #ifdef CONFIG_AUDIO_MULTI_SESSION
@@ -822,7 +964,18 @@ static int audio_fake_start(FAR struct audio_lowerhalf_s *dev)
   ret = audio_fake_file_init(dev);
   if (ret < 0)
     {
-      goto errout;
+      if (!priv->playback)
+        {
+          ret = audio_fake_sin_data_init(dev);
+          if (ret < 0)
+            {
+              goto errout;
+            }
+        }
+      else
+        {
+          goto errout;
+        }
     }
 
   /* Join any old worker thread we had created to prevent a memory leak */
@@ -856,6 +1009,7 @@ static int audio_fake_start(FAR struct audio_lowerhalf_s *dev)
   return ret;
 
 errout:
+  audio_fake_sin_data_deinit(dev);
 #ifndef CONFIG_AUDIO_EXCLUDE_STOP
   nxsem_post(&priv->exitsem);
 #endif
