@@ -683,7 +683,6 @@ static void *audio_fake_workerthread(pthread_addr_t pvarg)
   FAR struct audio_fake_s *priv = (FAR struct audio_fake_s *)pvarg;
   FAR struct ap_buffer_s *apb;
   struct audio_msg_s msg;
-  struct mq_attr attr;
   unsigned int prio;
   int msglen;
   int ret;
@@ -721,35 +720,47 @@ static void *audio_fake_workerthread(pthread_addr_t pvarg)
 #ifndef CONFIG_AUDIO_EXCLUDE_STOP
           case AUDIO_MSG_STOP:
 
+            /* Set terminate before draining: DEQUEUE callbacks below can
+             * re-enter audio_try_enqueue(), which must not refill priv->mq.
+             */
+
+            priv->terminate = true;
+
             /* Consume all buffers on the bufferq after stop */
 
             for (; ; )
               {
-                file_mq_getattr(&priv->mq, &attr);
-                if (attr.mq_curmsgs > 0)
+                msglen = file_mq_tickreceive(&priv->mq, (FAR char *)&msg,
+                                             sizeof(msg), &prio, 0);
+                if (msglen < 0)
                   {
-                    file_mq_receive(&priv->mq, (FAR char *)&msg, sizeof(msg),
-                                    &prio);
+                    if (msglen != -ETIMEDOUT && msglen != -EAGAIN)
+                      {
+                        auderr("ERROR: file_mq_tickreceive failed: %d\n",
+                               msglen);
+                      }
 
-                    /* direct dequeue buffer to application */
-
-                    apb = (FAR struct ap_buffer_s *)msg.u.ptr;
-#ifdef CONFIG_AUDIO_MULTI_SESSION
-                    priv->dev.upper(priv->dev.priv, AUDIO_CALLBACK_DEQUEUE,
-                                    apb, OK, NULL);
-#else
-                    priv->dev.upper(priv->dev.priv, AUDIO_CALLBACK_DEQUEUE,
-                                    apb, OK);
-#endif
-                    continue;
-                  }
-                else
-                  {
                     break;
                   }
+
+                if (msglen < (int)sizeof(struct audio_msg_s))
+                  {
+                    auderr("ERROR: Message too small: %d\n", msglen);
+                    break;
+                  }
+
+                /* direct dequeue buffer to application */
+
+                apb = (FAR struct ap_buffer_s *)msg.u.ptr;
+#ifdef CONFIG_AUDIO_MULTI_SESSION
+                priv->dev.upper(priv->dev.priv, AUDIO_CALLBACK_DEQUEUE,
+                                apb, OK, NULL);
+#else
+                priv->dev.upper(priv->dev.priv, AUDIO_CALLBACK_DEQUEUE,
+                                apb, OK);
+#endif
               }
 
-            priv->terminate = true;
             break;
 #endif
 
@@ -996,6 +1007,18 @@ static int audio_fake_enqueuebuffer(FAR struct audio_lowerhalf_s *dev,
   DEBUGASSERT(priv && apb && priv->dev.upper);
 
   audinfo("apb=%p curbyte=%d nbytes=%d\n", apb, apb->curbyte, apb->nbytes);
+
+#ifndef CONFIG_AUDIO_EXCLUDE_STOP
+  /* Reject enqueue once stop/exit is in progress; the enqueue path may be
+   * entered from a DEQUEUE callback that holds the upper-half spinlock
+   * with preemption disabled, so it must never block or refill the queue.
+   */
+
+  if (priv->terminate)
+    {
+      return -ECANCELED;
+    }
+#endif
 
   msg.msg_id = AUDIO_MSG_ENQUEUE;
   msg.u.ptr  = apb;
