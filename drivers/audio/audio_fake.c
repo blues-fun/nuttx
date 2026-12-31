@@ -598,7 +598,9 @@ static int audio_fake_configure(FAR struct audio_lowerhalf_s *dev,
 
   audinfo("ac_type: %d\n", caps->ac_type);
 
-  if (priv->mqname[0] == '\0')
+  if (priv->mqname[0] == '\0' &&
+      (caps->ac_type == AUDIO_TYPE_OUTPUT ||
+       caps->ac_type == AUDIO_TYPE_INPUT))
     {
       struct mq_attr attr;
 
