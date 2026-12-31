@@ -214,18 +214,25 @@ static int audio_registermq(FAR struct audio_openpriv_s *priv,
  *
  ****************************************************************************/
 
-static void audio_unregistermq(FAR struct audio_openpriv_s *priv)
+static void audio_unregistermq(FAR struct audio_upperhalf_s *upper,
+                               FAR struct audio_openpriv_s *priv)
 {
-  if (priv->usermq == &priv->kernelmq)
-    {
-      file_mq_close(priv->usermq);
-    }
-  else if (priv->usermq != NULL)
-    {
-      file_put(priv->usermq);
-    }
+  FAR struct file *mq;
+  irqstate_t flags;
 
+  flags = spin_lock_irqsave(&upper->spinlock);
+  mq = priv->usermq;
   priv->usermq = NULL;
+  spin_unlock_irqrestore(&upper->spinlock, flags);
+
+  if (mq == &priv->kernelmq)
+    {
+      file_mq_close(mq);
+    }
+  else if (mq != NULL)
+    {
+      file_put(mq);
+    }
 }
 
 /****************************************************************************
@@ -366,7 +373,7 @@ static int audio_close(FAR struct file *filep)
 
   /* Clean up message queue */
 
-  audio_unregistermq(priv);
+  audio_unregistermq(upper, priv);
   kmm_free(priv);
   ret = OK;
   nxmutex_unlock(&upper->lock);
@@ -1247,7 +1254,7 @@ static int audio_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
           audinfo("AUDIOIOC_UNREGISTERMQ\n");
 
           nxmutex_lock(&upper->mqlock);
-          audio_unregistermq(priv);
+          audio_unregistermq(upper, priv);
           nxmutex_unlock(&upper->mqlock);
           ret = OK;
         }
