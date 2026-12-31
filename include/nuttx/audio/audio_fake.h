@@ -29,6 +29,10 @@
 
 #include <nuttx/config.h>
 
+#include <sys/types.h>
+#include <stdbool.h>
+#include <stdint.h>
+
 #ifdef CONFIG_AUDIO_FAKE
 
 /****************************************************************************
@@ -40,7 +44,20 @@ extern "C"
 {
 #endif
 
+typedef struct audio_fake_params
+{
+  FAR const char *dev_name;
+  bool       playback;        /* True: playback, False: recording */
+  uint32_t   samplerate[4];   /* Array of sample rate, eg. [44100, 48000] */
+  uint8_t    channels[2];     /* Range of channels, [min, max] */
+  uint8_t    format[4];       /* Array of format, eg. [8, 16, 32] */
+  uint32_t   period_time;     /* Period time in milliseconds */
+  uint32_t   periods;         /* Number of periods */
+} audio_fake_params_t;
+
 int audio_fake_initialize(void);
+int audio_fake_register(FAR const audio_fake_params_t *params,
+                        size_t nparams);
 
 #ifdef __cplusplus
 }

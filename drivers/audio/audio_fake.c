@@ -54,17 +54,6 @@
  * Private Types
  ****************************************************************************/
 
-struct audio_fake_params
-{
-  const char *dev_name;
-  bool       playback;        /* True: playback, False: recording */
-  uint32_t   samplerate[4];   /* Array of sample rate,eg. [44100, 48000, 32000, 22050] */
-  uint8_t    channels[2];     /* Range of channels, [min_channel, max_channel] */
-  uint8_t    format[4];       /* Array of format, eg. [8, 16, 32] */
-  uint32_t   period_time;     /* Period time in milliseconds */
-  uint32_t   periods;         /* Number of periods */
-};
-
 struct audio_fake_s
 {
   struct audio_lowerhalf_s dev; /* Audio lower half (this device) */
@@ -81,7 +70,7 @@ struct audio_fake_s
   char          mqname[32];     /* Our message queue name */
   struct file   mq;             /* Message queue for receiving messages */
   struct file   file;           /* Audio file for playback or capture */
-  const struct audio_fake_params *dev_params;
+  const audio_fake_params_t *dev_params;
 };
 
 /****************************************************************************
@@ -153,15 +142,11 @@ static int audio_fake_process_buffer(FAR struct audio_lowerhalf_s *dev,
                                      FAR struct ap_buffer_s *apb);
 static uint8_t AUDIO_SUBFMT_CONVERT(uint8_t format);
 static uint32_t AUDIO_SAMP_RATE_CONVERT(uint32_t samplerate);
-static FAR struct audio_lowerhalf_s *
-audio_fake_init_device(bool playback,
-                       FAR const struct audio_fake_params *dev_params);
-
 /****************************************************************************
  * Private Data
  ****************************************************************************/
 
-static const struct audio_fake_params g_dev_params[] =
+static const audio_fake_params_t g_dev_params[] =
 {
 #ifdef CONFIG_FAKE_AUDIO_DEVICE_PARAMS
     CONFIG_FAKE_AUDIO_DEVICE_PARAMS
@@ -1157,37 +1142,6 @@ static int audio_fake_release(FAR struct audio_lowerhalf_s *dev)
 }
 
 /****************************************************************************
- * Name: audio_fake_init_device
- *
- * Description: Initialize the audio device.
- *
- ****************************************************************************/
-
-static FAR struct audio_lowerhalf_s *
-audio_fake_init_device(bool playback,
-                       FAR const struct audio_fake_params *dev_params)
-{
-  FAR struct audio_fake_s *priv;
-
-  /* Allocate the fake audio device structure */
-
-  priv = (FAR struct audio_fake_s *)kmm_zalloc(sizeof(struct audio_fake_s));
-  if (!priv)
-    {
-      auderr("ERROR: Failed to allocate fake audio device\n");
-      return NULL;
-    }
-
-  priv->dev.ops    = &g_audioops;
-  priv->dev_params = dev_params;
-  priv->playback   = playback;
-  priv->terminate  = false;
-  nxsem_init(&priv->exitsem, 0, 1);
-
-  return &priv->dev;
-}
-
-/****************************************************************************
  * Public Functions
  ****************************************************************************/
 
@@ -1205,21 +1159,81 @@ audio_fake_init_device(bool playback,
 
 int audio_fake_initialize(void)
 {
-  int ret;
-  int i;
+  return audio_fake_register(g_dev_params, nitems(g_dev_params));
+}
 
-  for (i = 0; i < nitems(g_dev_params); i++)
+/****************************************************************************
+ * Name: audio_fake_register
+ *
+ * Description:
+ *   Register fake audio device nodes from the given parameter table.
+ *
+ * Input Parameters:
+ *   params - array of fake audio device parameters
+ *   nparams - number of entries in params
+ *
+ * Returned Value:
+ *   The number of devices registered on success; when no device could be
+ *   registered, the error code of the last registration attempt.
+ *
+ ****************************************************************************/
+
+int audio_fake_register(FAR const audio_fake_params_t *params,
+                        size_t nparams)
+{
+  FAR struct audio_fake_s *priv;
+  FAR audio_fake_params_t *param;
+  size_t good = 0;
+  size_t i;
+  int ret = 0;
+
+  if (params == NULL || nparams == 0)
     {
-      ret = audio_register(g_dev_params[i].dev_name,
-                           audio_fake_init_device(g_dev_params[i].playback,
-                                                  &g_dev_params[i]));
-      if (ret < 0)
-        {
-          auderr("ERROR: Failed to register (%s) fake audio device.\n",
-                 g_dev_params[i].dev_name);
-          return ret;
-        }
+      auderr("ERROR: Invalid fake audio parameters\n");
+      return -EINVAL;
     }
 
-  return 0;
+  for (i = 0; i < nparams; i++)
+    {
+      priv = (FAR struct audio_fake_s *)kmm_zalloc(sizeof(*priv));
+      if (priv == NULL)
+        {
+          auderr("ERROR: Failed to allocate fake audio priv\n");
+          ret = -ENOMEM;
+          continue;
+        }
+
+      param = (FAR audio_fake_params_t *)kmm_zalloc(sizeof(*param));
+      if (param == NULL)
+        {
+          auderr("ERROR: Failed to allocate fake audio params\n");
+          ret = -ENOMEM;
+          kmm_free(priv);
+          continue;
+        }
+
+      *param = params[i];
+      priv->dev.ops    = &g_audioops;
+      priv->dev_params = param;
+      priv->playback   = param->playback;
+#ifndef CONFIG_AUDIO_EXCLUDE_STOP
+      priv->terminate  = false;
+#endif
+      nxsem_init(&priv->exitsem, 0, 1);
+
+      ret = audio_register(param->dev_name, &priv->dev);
+      if (ret < 0)
+        {
+          audwarn("WARNING: Failed to register (%s) fake audio device(%d)\n",
+                  param->dev_name, ret);
+          nxsem_destroy(&priv->exitsem);
+          kmm_free(priv);
+          kmm_free(param);
+          continue;
+        }
+
+      good++;
+    }
+
+  return good > 0 ? (int)good : ret;
 }
