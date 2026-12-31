@@ -78,7 +78,7 @@ struct audio_fake_s
   uint32_t      scaler;         /* Data bytes to sec scaler (bytes per sec) */
   pthread_t     threadid;       /* ID of worker thread */
   sem_t         exitsem;        /* 1 while no worker thread is alive */
-  char          mqname[16];     /* Our message queue name */
+  char          mqname[32];     /* Our message queue name */
   struct file   mq;             /* Message queue for receiving messages */
   struct file   file;           /* Audio file for playback or capture */
   const struct audio_fake_params *dev_params;
